@@ -1,12 +1,12 @@
 package com.dobrosav.matches.security;
 
+import com.auth0.jwt.exceptions.JWTDecodeException;
+import com.auth0.jwt.exceptions.SignatureVerificationException;
+import com.auth0.jwt.exceptions.TokenExpiredException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.security.core.userdetails.User;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -64,11 +64,9 @@ class JwtServiceTest {
         Map<String, Object> claims = new HashMap<>();
         claims.put("role", "admin");
         String token = jwtService.generateToken(claims, email);
-        
-        // We can't easily extract arbitrary claims with the current public API of JwtService 
-        // without adding a specific extraction method or making extractClaim public (which it is).
-        // Let's verify username still works.
+
         assertEquals(email, jwtService.extractUsername(token));
+        assertEquals("admin", jwtService.extractClaim(token, jwt -> jwt.getClaim("role").asString()));
     }
     
     @Test
@@ -79,27 +77,29 @@ class JwtServiceTest {
     }
 
     @Test
-    void testTokenExpiration() throws InterruptedException {
-        // Set very short expiration
-        ReflectionTestUtils.setField(jwtService, "accessTokenExpiration", 1L); 
-        
+    void testTokenExpiration() {
+        ReflectionTestUtils.setField(jwtService, "accessTokenExpiration", -2000L);
+
         String token = jwtService.generateToken(email);
-        
-        // Wait for expiration
-        Thread.sleep(10); 
-        
-        // Jwts parser throws ExpiredJwtException when parsing expired token.
-        // The isTokenValid calls extractUsername which calls extractAllClaims which parses the token.
-        // So this should throw an exception or return false depending on implementation.
-        // Looking at JwtService:
-        /*
-            public boolean isTokenValid(String token, UserDetails userDetails) {
-                final String username = extractUsername(token); // This will throw ExpiredJwtException
-                return (username.equals(userDetails.getUsername())) && !isTokenExpired(token);
-            }
-        */
-        // The service doesn't catch the exception, so we expect the exception.
-        
-        assertThrows(io.jsonwebtoken.ExpiredJwtException.class, () -> jwtService.isTokenValid(token, email));
+
+        assertThrows(TokenExpiredException.class, () -> jwtService.isTokenValid(token, email));
+    }
+
+    @Test
+    void testInvalidSignatureThrowsException() {
+        String token = jwtService.generateToken(email);
+        String[] parts = token.split("\\.");
+        String tamperedSignature = parts[2].endsWith("a")
+                ? parts[2].substring(0, parts[2].length() - 1) + "b"
+                : parts[2].substring(0, parts[2].length() - 1) + "a";
+        String tamperedToken = parts[0] + "." + parts[1] + "." + tamperedSignature;
+
+        assertThrows(SignatureVerificationException.class, () -> jwtService.extractUsername(tamperedToken));
+        assertThrows(SignatureVerificationException.class, () -> jwtService.isTokenValid(tamperedToken, email));
+    }
+
+    @Test
+    void testMalformedTokenThrowsException() {
+        assertThrows(JWTDecodeException.class, () -> jwtService.extractUsername("not.a.valid.jwt"));
     }
 }
